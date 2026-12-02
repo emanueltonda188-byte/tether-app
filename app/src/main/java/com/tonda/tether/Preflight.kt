@@ -113,8 +113,11 @@ object Preflight {
             // Fall through to the Settings.Global check below.
         }
         return try {
+            // NOTE: Settings.Global.MOBILE_DATA is a @hide constant — it is
+            // not in the public SDK, so referencing it fails the compile.
+            // The literal value is "mobile_data" (AOSP Settings provider).
             Settings.Global.getInt(
-                context.contentResolver, Settings.Global.MOBILE_DATA, 1
+                context.contentResolver, "mobile_data", 1
             ) == 1
         } catch (_: Exception) {
             true
