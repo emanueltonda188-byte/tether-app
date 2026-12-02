@@ -26,8 +26,10 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.textfield.TextInputEditText
+import java.io.File
 
 /** Shared byte formatter (session data + per-device data). */
 fun formatBytes(bytes: Long): String = when {
@@ -97,11 +99,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var devicesEmpty: TextView
     private lateinit var portInput: TextInputEditText
     private lateinit var autostartSwitch: SwitchMaterial
+    private lateinit var updateCard: View
+    private lateinit var updateInfoText: TextView
+    private lateinit var updateStatusText: TextView
+    private lateinit var updateProgress: LinearProgressIndicator
+    private lateinit var updateDownloadButton: MaterialButton
+    private lateinit var versionText: TextView
 
     private lateinit var deviceAdapter: DeviceAdapter
     private var lastStatus: StatusData? = null
     private var lastLog: String = ""
     private var currentMode: String = TetherPrefs.MODE_WIFI
+
+    /** The update on offer right now (null when up to date). */
+    private var pendingUpdate: AppUpdater.CheckResult.Available? = null
+    /** The APK file once downloaded — kept so Install can run without
+     *  re-downloading (e.g. after the user comes back from the
+     *  "allow installs" Settings page). */
+    private var pendingApkFile: File? = null
+    private var updateDownloading: Boolean = false
 
     /** True while the service is active in any state (starting, sharing,
      *  not ready, failed) — the toggle button then means Stop. */
@@ -174,6 +190,12 @@ class MainActivity : AppCompatActivity() {
         devicesEmpty = findViewById(R.id.devices_empty)
         portInput = findViewById(R.id.port_input)
         autostartSwitch = findViewById(R.id.autostart_switch)
+        updateCard = findViewById(R.id.update_card)
+        updateInfoText = findViewById(R.id.update_info_text)
+        updateStatusText = findViewById(R.id.update_status_text)
+        updateProgress = findViewById(R.id.update_progress)
+        updateDownloadButton = findViewById(R.id.update_download_button)
+        versionText = findViewById(R.id.version_text)
 
         deviceAdapter = DeviceAdapter()
         devicesList.layoutManager = LinearLayoutManager(this)
@@ -241,6 +263,17 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.log_button).setOnClickListener {
             showLogSheet()
         }
+
+        // In-app updates: show the installed version, and check once
+        // when the app opens (silently — nothing shows when up to date).
+        // The manual button below always reports the result.
+        val (_, installedName) = AppUpdater.installedVersion(this)
+        versionText.text = "Version $installedName"
+        findViewById<MaterialButton>(R.id.check_updates_button).setOnClickListener {
+            checkForUpdates(silent = false)
+        }
+        updateDownloadButton.setOnClickListener { onUpdateButtonPressed() }
+        checkForUpdates(silent = true)
 
         // Reflect the saved mode in the toggle (fires the listener, which
         // renders once everything above is wired).
@@ -468,6 +501,144 @@ class MainActivity : AppCompatActivity() {
         }
         dialog.setContentView(view)
         dialog.show()
+    }
+
+    // ---- in-app updates ----------------------------------------------------
+
+    /**
+     * Checks version.json. Silent (app open): only shows the update card
+     * when a newer version exists — nothing at all when up to date or
+     * when the check fails. Manual (button): always reports the result.
+     */
+    private fun checkForUpdates(silent: Boolean) {
+        AppUpdater.checkForUpdate(this) { result ->
+            when (result) {
+                is AppUpdater.CheckResult.Available -> {
+                    pendingUpdate = result
+                    pendingApkFile = null
+                    updateDownloading = false
+                    showUpdateCard(result)
+                    if (!silent) {
+                        Toast.makeText(
+                            this, "Update available: ${result.versionName}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                is AppUpdater.CheckResult.UpToDate -> {
+                    pendingUpdate = null
+                    updateCard.visibility = View.GONE
+                    if (!silent) {
+                        Toast.makeText(
+                            this,
+                            "You're on the latest version (${result.versionName})",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                is AppUpdater.CheckResult.Failed -> {
+                    if (!silent) {
+                        Toast.makeText(
+                            this,
+                            "Couldn't check — ${result.reason}, try again",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showUpdateCard(update: AppUpdater.CheckResult.Available) {
+        updateInfoText.text =
+            "Version ${update.versionName}\n${update.notes}".trim()
+        updateStatusText.visibility = View.GONE
+        updateProgress.visibility = View.GONE
+        updateDownloadButton.isEnabled = true
+        updateDownloadButton.text = "Download & install"
+        updateCard.visibility = View.VISIBLE
+    }
+
+    private fun onUpdateButtonPressed() {
+        // Already downloaded? Install it straight away — no re-download
+        // (this is the path after the user comes back from the
+        // "allow installs" Settings page).
+        val apk = pendingApkFile
+        if (apk != null && apk.exists()) {
+            startInstall(apk)
+            return
+        }
+        val update = pendingUpdate ?: return
+        if (updateDownloading) return
+        updateDownloading = true
+        updateDownloadButton.isEnabled = false
+        updateDownloadButton.text = "Downloading…"
+        updateProgress.visibility = View.VISIBLE
+        updateProgress.isIndeterminate = true
+        updateStatusText.visibility = View.VISIBLE
+        updateStatusText.text = "Downloading update…"
+        AppUpdater.downloadApk(
+            this, update.apkUrl,
+            onProgress = { downloaded, total ->
+                if (total > 0) {
+                    updateProgress.isIndeterminate = false
+                    updateProgress.max = 100
+                    updateProgress.progress =
+                        ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                    updateStatusText.text =
+                        "Downloading… ${formatBytes(downloaded)} of ${formatBytes(total)}"
+                } else {
+                    updateStatusText.text =
+                        "Downloading… ${formatBytes(downloaded)}"
+                }
+            },
+            onDone = { result ->
+                updateDownloading = false
+                updateProgress.visibility = View.GONE
+                when (result) {
+                    is AppUpdater.DownloadResult.Done -> {
+                        pendingApkFile = result.file
+                        updateDownloadButton.isEnabled = true
+                        updateDownloadButton.text = "Install update"
+                        updateStatusText.text = "Downloaded — tap Install update."
+                        startInstall(result.file)
+                    }
+                    is AppUpdater.DownloadResult.Failed -> {
+                        updateDownloadButton.isEnabled = true
+                        updateDownloadButton.text = "Download & install"
+                        updateStatusText.text =
+                            "Download failed — ${result.reason}. Try again."
+                    }
+                }
+            },
+        )
+    }
+
+    /**
+     * Starts the system installer for [apkFile]. The first time, Android
+     * requires the user to allow installs from Tether once — then this
+     * explains why in one line and opens that exact Settings page.
+     * Android still shows its own install confirmation afterwards.
+     */
+    private fun startInstall(apkFile: File) {
+        if (AppUpdater.installApk(this, apkFile)) {
+            updateStatusText.text =
+                "Install started — Android will ask you to confirm on its own screen."
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Allow installs from Tether")
+            .setMessage(
+                "Android requires you to allow installs from Tether once, " +
+                    "so updates can install from inside the app. After that, " +
+                    "tap Install update again — Android will still ask you " +
+                    "to confirm the install itself."
+            )
+            .setPositiveButton("Open settings") { _, _ ->
+                AppUpdater.openUnknownSourcesSettings(this)
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     // ---- helpers -----------------------------------------------------------
