@@ -5,39 +5,85 @@ No ads, no paid unlock, no account.
 
 **Working title:** Tether (rename later).
 
-## What v1 does
+## What v2 does
 
 - Your phone creates a Wi-Fi Direct network (like a hotspot). Your PC
   joins it like any Wi-Fi network.
 - An embedded HTTP proxy runs on the phone (default port **8080**). You
   type the phone's address once into Windows 11 proxy settings, and the
   PC's internet flows through the phone's mobile data.
-- Big **Start / Stop** button, live status (network name, devices
-  connected, data used this session), and the exact proxy address to type
-  on the PC, shown large on screen.
-- A **watchdog**: every 15 seconds it checks that the Wi-Fi Direct group
-  and the proxy are still alive. If either died, it rebuilds it
-  automatically and writes the event to the on-screen log. This is the
-  fix for the NetShare complaint — NetShare just dies when the connection
-  drops; Tether notices and restarts.
+- **Honest status.** v1 claimed SHARING as soon as the proxy socket
+  existed, even if the Wi-Fi Direct group had never formed. v2 only
+  says SHARING when the group is really formed (real SSID, passphrase
+  and group-owner IP), the proxy is alive, **and the self-test passes**:
+  the phone fetches `https://example.com` through its own proxy. Until
+  then it says "Starting…" or "Not ready — <specific reason>".
+- **Pre-flight checklist.** Before Start, the app checks Wi-Fi ON,
+  Location ON, mobile data ON and permissions granted. Each failing row
+  opens the exact Settings page that fixes it. (ColorOS silently fails
+  Wi-Fi Direct with Location off — v1 never checked.)
+- **Real device list.** Joined devices from the Wi-Fi Direct group,
+  merged with proxy traffic per IP (matched through the ARP table),
+  each with data used. No more counting TCP connections — and no more
+  negative counts.
+- **PC setup card in the app.** Numbered steps on the main screen with
+  the real SSID, password and proxy address, each with a tap-to-copy
+  button, plus the one-line warning for the most common problem (PC
+  joined the Wi-Fi but the proxy was never set).
+- **USB mode (Tethernet-style fallback).** Same proxy, no Wi-Fi at
+  all: enable USB debugging, connect the cable, run
+  `adb reverse tcp:<port> tcp:<port>` on the PC, set the PC proxy to
+  `127.0.0.1:<port>`. For when Wi-Fi Direct misbehaves.
+- **A watchdog** that actually tests the connection: every 15 seconds
+  it checks the group and the proxy, re-runs the self-test, and
+  rebuilds whatever died (5-attempt cap, then it surfaces the failure
+  instead of looping forever). Every event goes to the on-screen log
+  (now in a bottom sheet).
+- **Modern UI.** Material 3 dark theme, big status card with a live
+  indicator, step cards, copy buttons, device list, settings card.
 - First-launch **ColorOS setup checklist**: the three switches Oppo
   phones need so the system stops killing the app mid-session.
-- Settings: proxy port (default 8080), optional auto-start on boot.
+- Settings: proxy port (default 8080), Wi-Fi/USB mode, optional
+  auto-start on boot.
 
-## What v1 does NOT do (honest)
+## What v2 fixed from the v1 test (25 Nov)
 
+The 25 Nov test showed: app said SHARING, 0 devices connected,
+websites would not load on the PC. Three separate causes:
+
+1. **The status lied** — SHARING was shown as soon as the proxy
+   socket existed, group or no group. Now the state machine requires
+   group + proxy + passing self-test.
+2. **The proxy itself could never have served a page.** v1's
+   `readLine()` kept the trailing `\r` on every line, so the blank
+   line ending the headers came back as `"\r"` instead of `""` — the
+   header loop never saw the end of the headers, and every request
+   (plain HTTP and CONNECT/HTTPS alike) hung until the 60-second
+   socket timeout, then died without a response. Fixed in v2, and
+   proven by the self-test: if this bug ever comes back, the status
+   says "Proxy FAILED" instead of pretending to share.
+3. **No proof and no steps.** The proxy address was plain text with
+   no copy button and no setup steps, so there was no way to tell
+   whether the PC had even been configured. Now the app shows the
+   steps, the copy buttons, and the self-test result.
+
+## What v2 does NOT do (honest)
+
+- **The PC still has to set the proxy once** — exactly like NetShare.
+  There is no zero-setup NAT without root/Shizuku. (The Shizzi route
+  is the v3 idea, not this build.)
 - **Some apps on the PC won't work through it.** Anything that ignores
   the system proxy setting (some games, some chat apps, some launchers)
   cannot see the internet through a proxy. Normal browsing, YouTube,
-  downloads and most apps work fine. This is the v1 compromise — it is
-  the same limit NetShare and TetherFi have.
-- **The true "just join the hotspot, zero setup" version is v2.** That
-  needs Shizuku-level access to Android's hidden tethering system (the
-  Shizzi approach). v1 is the proxy version, built first because it works
-  today.
-- **Stability is unproven on a real phone.** The code is written and
-  structured, but Wi-Fi Direct behaviour on ColorOS can only be verified
-  on the actual Oppo. See "How to test stability" below.
+  downloads and most apps work fine. This is the same limit NetShare
+  and TetherFi have.
+- **If mobile data drops when the group starts, v2 tells you — it
+  does not fix it.** The self-test will say FAILED and the status
+  will say so plainly. If the phone's own browser also loses internet
+  while sharing, the group is stealing the data connection, and the
+  fix needs the Shizuku route (v3).
+- **Stability is unproven on a real phone.** See TESTING.md — that is
+  the test that decides whether v2 is good enough.
 
 ## How to get the APK (no Android Studio needed)
 
@@ -72,56 +118,73 @@ in the app — it is the phone doing its job unless you tell it not to.
 
 ## Set up the PC (Windows 11, once only)
 
+The app shows these steps on its main screen, with the real values
+filled in and copy buttons:
+
 1. On the phone, tap **START SHARING**. The screen shows the network
-   name, its Wi-Fi password, and the proxy address (something like
-   `192.168.49.1:8080`).
+   name, its Wi-Fi password, and the proxy address.
 2. On the PC, join that Wi-Fi network with the password shown.
 3. Windows 11: **Settings → Network & internet → Proxy → Manual proxy
    setup → Use a proxy server → ON**.
 4. Type the address (the IP before the colon) and the port (the number
    after the colon, usually 8080). Save.
-5. Open a browser on the PC — it should load. If a page fails, check the
-   phone's watchdog log first.
+5. Open a browser on the PC — it should load. If a page fails, check
+   the phone's watchdog log first — and check the status card: if it
+   doesn't say SHARING with a passing self-test, the phone is telling
+   you the problem.
 
 To stop: tap **STOP SHARING** on the phone, and turn the PC's manual
 proxy back OFF (otherwise the PC keeps looking for a proxy that is gone).
 
-## How to test stability
+## USB mode (no Wi-Fi at all)
 
-This is the real test — no numbers are claimed until it runs on the
-phone:
+1. On the phone, switch the mode at the top of the main screen to
+   **USB cable** and tap **START SHARING**.
+2. Enable USB debugging on the phone (Settings → About phone → tap
+   Build number 7 times, then Developer options → USB debugging ON).
+3. Connect the phone to the PC with a USB cable and allow USB
+   debugging when the phone asks.
+4. On the PC (adb installed), run: `adb reverse tcp:8080 tcp:8080`
+   (the app shows the exact command for your port, with a copy button).
+5. Set the PC proxy to `127.0.0.1:8080` and browse.
 
-1. Start sharing, connect the PC, and use it normally for an hour
-   (YouTube, browsing, a download).
-2. Watch the **Watchdog log** on the phone: every restart is timestamped.
-   Zero restarts in an hour of normal use = good. Restarts with a reason
-   ("group dropped", "proxy died") = the watchdog is doing its job, but
-   note *how often* — that is the number that decides whether v1 is good
-   enough or v2 needs to come sooner.
-3. Also check: does the phone's mobile data stay on the whole time?
-   (NetShare's bug was turning data off.) If data drops when the group
-   starts, note the exact sequence — that is the most important finding.
-4. Lock the phone screen for 10 minutes mid-session and check whether
-   sharing survives — ColorOS is most aggressive when the screen is off.
+## How to test
+
+See **TESTING.md** — the exact test on the Oppo, and the five things
+to report back (group SSID seen on the PC? self-test OK? devices
+listed? pages load? watchdog log?).
 
 ## Project layout
 
+```
 app/src/main/java/com/tonda/tether/
-  MainActivity.kt        Start/Stop, live status, proxy address, settings
-  TetherService.kt       Foreground service + watchdog (the core)
+  MainActivity.kt        Material 3 UI: status card, pre-flight, PC/USB
+                         setup cards, device list, settings, log sheet
+  Preflight.kt           Wi-Fi / Location / mobile data / permission checks
+  TetherService.kt       Foreground service + state machine + self-test +
+                         watchdog + device list (ARP merge)
   ProxyServer.kt         Embedded HTTP proxy (plain sockets, no libraries)
-  WifiDirectManager.kt   Wi-Fi Direct group create/remove/monitor
-  ColorOsSetupActivity.kt  First-launch ColorOS checklist
-  BootReceiver.kt        Optional auto-start on boot
-  TetherPrefs.kt         Settings storage
+                         + per-IP byte accounting
+  WifiDirectManager.kt   Wi-Fi Direct group create/remove/monitor +
+                         discoverPeers (keeps the group advertising)
+  ColorOsSetupActivity.kt  First-launch ColorOS checklist (Material 3)
+  BootReceiver.kt        Optional auto-start on boot (uses saved mode)
+  TetherPrefs.kt         Settings storage (port, mode, auto-start)
 .github/workflows/build-apk.yml   Builds the debug APK in the cloud
+TESTING.md                 The exact test on the Oppo
+```
 
 ## TODO (needs the real phone)
 
 - Wi-Fi Direct group behaviour on ColorOS: does the group start while
-  mobile data is on, or does data drop (the NetShare bug)?
-- Is the group-owner IP reliably `192.168.49.1`?
+  mobile data is on, or does data drop (the NetShare bug)? The
+  self-test answers this in one run — if it says FAILED while the
+  phone's own browser also has no internet, the group steals the data
+  connection.
+- Is the group-owner IP reliably `192.168.49.1`? (v2 never assumes it
+  — it always uses the real address from WifiP2pInfo — but note what
+  the real one is.)
 - Does the group survive the screen locking?
 - Proxy throughput under load (dozens of parallel browser connections).
-- Whether ColorOS needs location switched ON for Wi-Fi Direct even with
-  the permission granted.
+- Does the device list merge names correctly (ARP table readable on
+  ColorOS)?
