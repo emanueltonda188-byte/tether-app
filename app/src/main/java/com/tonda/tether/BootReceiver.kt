@@ -13,9 +13,11 @@ import android.os.Build
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (!TetherPrefs(context).autoStartOnBoot) return
+        val prefs = TetherPrefs(context)
+        if (!prefs.autoStartOnBoot) return
         val service = Intent(context, TetherService::class.java)
             .setAction(TetherService.ACTION_START)
+            .putExtra(TetherService.EXTRA_MODE, prefs.shareMode)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.startForegroundService(service)
         } else {

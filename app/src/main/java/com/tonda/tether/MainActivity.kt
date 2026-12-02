@@ -1,57 +1,145 @@
 package com.tonda.tether
 
-import android.Manifest
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.switchmaterial.SwitchMaterial
+import com.google.android.material.textfield.TextInputEditText
+
+/** Shared byte formatter (session data + per-device data). */
+fun formatBytes(bytes: Long): String = when {
+    bytes < 1_048_576 -> "${bytes / 1024} KB"
+    bytes < 1_073_741_824 -> "%.1f MB".format(bytes / 1_048_576.0)
+    else -> "%.2f GB".format(bytes / 1_073_741_824.0)
+}
+
+private data class DeviceRow(val name: String, val detail: String, val bytes: Long)
 
 /**
- * The one screen that matters: Start/Stop, live status, and the proxy
- * address to type on the PC.
+ * The one screen that matters: Start/Stop, live status, the PC setup
+ * steps, and the device list.
  *
  * Flow:
  *  - First launch → ColorOsSetupActivity (the three ColorOS switches).
- *  - Start → checks permissions, then starts TetherService.
- *  - Live status arrives as broadcasts from the service.
+ *  - Pre-flight checklist (Wi-Fi / Location / mobile data / permissions)
+ *    must be all green before Start will do anything; each failing row
+ *    opens the exact Settings page that fixes it.
+ *  - Start → starts TetherService in the selected mode (Wi-Fi or USB).
+ *  - Live status arrives as broadcasts from the service. The status card
+ *    only says SHARING when the service's state machine says so — group
+ *    formed + proxy alive + self-test passing.
  */
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var prefs: TetherPrefs
-    private lateinit var statusText: TextView
-    private lateinit var proxyAddressText: TextView
-    private lateinit var clientsText: TextView
-    private lateinit var dataText: TextView
-    private lateinit var logText: TextView
-    private lateinit var toggleButton: Button
-    private lateinit var portInput: EditText
-    private lateinit var autoStartBox: CheckBox
+    private data class StatusData(
+        val state: String,
+        val reason: String,
+        val ssid: String,
+        val pass: String,
+        val goIp: String,
+        val proxyAddress: String,
+        val selfTest: String,
+        val selfTestDetail: String,
+        val clients: Int,
+        val bytes: Long,
+        val deviceNames: List<String>,
+        val deviceDetails: List<String>,
+        val deviceBytes: LongArray,
+        val mode: String,
+        val log: String,
+    )
 
-    private var running = false
+    private lateinit var prefs: TetherPrefs
+    private lateinit var statusDot: ImageView
+    private lateinit var statusText: TextView
+    private lateinit var reasonText: TextView
+    private lateinit var selfTestText: TextView
+    private lateinit var dataText: TextView
+    private lateinit var toggleButton: MaterialButton
+    private lateinit var modeToggle: MaterialButtonToggleGroup
+    private lateinit var modeWifiButton: MaterialButton
+    private lateinit var modeUsbButton: MaterialButton
+    private lateinit var preflightRows: ViewGroup
+    private lateinit var networkCard: View
+    private lateinit var ssidValue: TextView
+    private lateinit var passValue: TextView
+    private lateinit var proxyValue: TextView
+    private lateinit var pcSetupCard: View
+    private lateinit var step1Text: TextView
+    private lateinit var step2Text: TextView
+    private lateinit var usbSetupCard: View
+    private lateinit var usbStep3Text: TextView
+    private lateinit var usbStep4Text: TextView
+    private lateinit var devicesList: RecyclerView
+    private lateinit var devicesEmpty: TextView
+    private lateinit var portInput: TextInputEditText
+    private lateinit var autostartSwitch: SwitchMaterial
+
+    private lateinit var deviceAdapter: DeviceAdapter
+    private var lastStatus: StatusData? = null
+    private var lastLog: String = ""
+    private var currentMode: String = TetherPrefs.MODE_WIFI
+
+    /** True while the service is active in any state (starting, sharing,
+     *  not ready, failed) — the toggle button then means Stop. */
+    private var serviceActive: Boolean = false
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != TetherService.ACTION_STATUS) return
-            running = intent.getBooleanExtra(TetherService.EXTRA_RUNNING, false)
-            val ssid = intent.getStringExtra(TetherService.EXTRA_SSID).orEmpty()
-            val pass = intent.getStringExtra(TetherService.EXTRA_PASSPHRASE).orEmpty()
-            val address = intent.getStringExtra(TetherService.EXTRA_PROXY_ADDRESS).orEmpty()
-            val clients = intent.getIntExtra(TetherService.EXTRA_CLIENTS, 0)
-            val bytes = intent.getLongExtra(TetherService.EXTRA_BYTES, 0L)
-            val log = intent.getStringExtra(TetherService.EXTRA_LOG).orEmpty()
-            render(ssid, pass, address, clients, bytes, log)
+            val names = intent.getStringArrayListExtra(TetherService.EXTRA_DEVICE_NAMES)
+                ?: arrayListOf()
+            val details = intent.getStringArrayListExtra(TetherService.EXTRA_DEVICE_DETAILS)
+                ?: arrayListOf()
+            val bytes = intent.getLongArrayExtra(TetherService.EXTRA_DEVICE_BYTES)
+                ?: longArrayOf()
+            val status = StatusData(
+                state = intent.getStringExtra(TetherService.EXTRA_STATE)
+                    ?: TetherService.STATE_IDLE,
+                reason = intent.getStringExtra(TetherService.EXTRA_REASON).orEmpty(),
+                ssid = intent.getStringExtra(TetherService.EXTRA_SSID).orEmpty(),
+                pass = intent.getStringExtra(TetherService.EXTRA_PASSPHRASE).orEmpty(),
+                goIp = intent.getStringExtra(TetherService.EXTRA_GO_IP).orEmpty(),
+                proxyAddress = intent.getStringExtra(TetherService.EXTRA_PROXY_ADDRESS).orEmpty(),
+                selfTest = intent.getStringExtra(TetherService.EXTRA_SELF_TEST) ?: "pending",
+                selfTestDetail = intent.getStringExtra(TetherService.EXTRA_SELF_TEST_DETAIL)
+                    .orEmpty(),
+                clients = intent.getIntExtra(TetherService.EXTRA_CLIENTS, 0),
+                bytes = intent.getLongExtra(TetherService.EXTRA_BYTES, 0L),
+                deviceNames = names,
+                deviceDetails = details,
+                deviceBytes = bytes,
+                mode = intent.getStringExtra(TetherService.EXTRA_MODE_CURRENT)
+                    ?: TetherPrefs.MODE_WIFI,
+                log = intent.getStringExtra(TetherService.EXTRA_LOG).orEmpty(),
+            )
+            lastStatus = status
+            lastLog = status.log
+            if (status.state != TetherService.STATE_IDLE) currentMode = status.mode
+            render(status)
         }
     }
 
@@ -59,37 +147,108 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         prefs = TetherPrefs(this)
+        currentMode = prefs.shareMode
+        lastStatus = idleStatus()
 
+        statusDot = findViewById(R.id.status_dot)
         statusText = findViewById(R.id.status_text)
-        proxyAddressText = findViewById(R.id.proxy_address_text)
-        clientsText = findViewById(R.id.clients_text)
+        reasonText = findViewById(R.id.reason_text)
+        selfTestText = findViewById(R.id.selftest_text)
         dataText = findViewById(R.id.data_text)
-        logText = findViewById(R.id.log_text)
         toggleButton = findViewById(R.id.toggle_button)
+        modeToggle = findViewById(R.id.mode_toggle)
+        modeWifiButton = findViewById(R.id.mode_wifi_button)
+        modeUsbButton = findViewById(R.id.mode_usb_button)
+        preflightRows = findViewById(R.id.preflight_rows)
+        networkCard = findViewById(R.id.network_card)
+        ssidValue = findViewById(R.id.ssid_value)
+        passValue = findViewById(R.id.pass_value)
+        proxyValue = findViewById(R.id.proxy_value)
+        pcSetupCard = findViewById(R.id.pc_setup_card)
+        step1Text = findViewById(R.id.step1_text)
+        step2Text = findViewById(R.id.step2_text)
+        usbSetupCard = findViewById(R.id.usb_setup_card)
+        usbStep3Text = findViewById(R.id.usb_step3_text)
+        usbStep4Text = findViewById(R.id.usb_step4_text)
+        devicesList = findViewById(R.id.devices_list)
+        devicesEmpty = findViewById(R.id.devices_empty)
         portInput = findViewById(R.id.port_input)
-        autoStartBox = findViewById(R.id.autostart_checkbox)
+        autostartSwitch = findViewById(R.id.autostart_switch)
 
-        portInput.setText(prefs.proxyPort.toString())
-        autoStartBox.isChecked = prefs.autoStartOnBoot
-        autoStartBox.setOnCheckedChangeListener { _, checked ->
-            prefs.autoStartOnBoot = checked
+        deviceAdapter = DeviceAdapter()
+        devicesList.layoutManager = LinearLayoutManager(this)
+        devicesList.adapter = deviceAdapter
+
+        buildPreflightRows()
+
+        modeToggle.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            currentMode = if (checkedId == R.id.mode_usb_button) {
+                TetherPrefs.MODE_USB
+            } else {
+                TetherPrefs.MODE_WIFI
+            }
+            prefs.shareMode = currentMode
+            lastStatus?.let { render(it) }
         }
 
         toggleButton.setOnClickListener {
-            if (running) stopTether() else startTether()
+            if (serviceActive) stopTether() else onStartPressed()
         }
-        findViewById<Button>(R.id.setup_button).setOnClickListener {
-            startActivity(Intent(this, ColorOsSetupActivity::class.java))
+
+        findViewById<MaterialButton>(R.id.copy_ssid_button).setOnClickListener {
+            copyToClipboard("Wi-Fi network", lastStatus?.ssid.orEmpty())
         }
-        findViewById<Button>(R.id.save_port_button).setOnClickListener {
+        findViewById<MaterialButton>(R.id.copy_pass_button).setOnClickListener {
+            copyToClipboard("Wi-Fi password", lastStatus?.pass.orEmpty())
+        }
+        findViewById<MaterialButton>(R.id.copy_proxy_button).setOnClickListener {
+            copyToClipboard("Proxy address", lastStatus?.proxyAddress.orEmpty())
+        }
+        findViewById<MaterialButton>(R.id.copy_pc_pass_button).setOnClickListener {
+            copyToClipboard("Wi-Fi password", lastStatus?.pass.orEmpty())
+        }
+        findViewById<MaterialButton>(R.id.copy_pc_proxy_button).setOnClickListener {
+            copyToClipboard("Proxy address", lastStatus?.proxyAddress.orEmpty())
+        }
+        findViewById<MaterialButton>(R.id.copy_adb_button).setOnClickListener {
+            copyToClipboard("adb command", adbReverseCommand())
+        }
+        findViewById<MaterialButton>(R.id.copy_usb_proxy_button).setOnClickListener {
+            copyToClipboard("Proxy address", "127.0.0.1:${prefs.proxyPort}")
+        }
+
+        findViewById<MaterialButton>(R.id.save_port_button).setOnClickListener {
             val port = portInput.text.toString().toIntOrNull()
             if (port == null || port !in 1024..65535) {
                 Toast.makeText(this, "Port must be 1024–65535", Toast.LENGTH_SHORT).show()
             } else {
                 prefs.proxyPort = port
                 Toast.makeText(this, "Port saved: $port (restart tether to apply)", Toast.LENGTH_SHORT).show()
+                lastStatus?.let { render(it) }
             }
         }
+
+        portInput.setText(prefs.proxyPort.toString())
+        autostartSwitch.isChecked = prefs.autoStartOnBoot
+        autostartSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.autoStartOnBoot = checked
+        }
+
+        findViewById<MaterialButton>(R.id.setup_button).setOnClickListener {
+            startActivity(Intent(this, ColorOsSetupActivity::class.java))
+        }
+        findViewById<MaterialButton>(R.id.log_button).setOnClickListener {
+            showLogSheet()
+        }
+
+        // Reflect the saved mode in the toggle (fires the listener, which
+        // renders once everything above is wired).
+        modeToggle.check(
+            if (currentMode == TetherPrefs.MODE_USB) R.id.mode_usb_button
+            else R.id.mode_wifi_button
+        )
+        render(lastStatus!!)
 
         // First launch: ColorOS setup before anything else. ColorOS kills
         // background apps unless the user frees this one first — starting
@@ -111,6 +270,9 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             registerReceiver(statusReceiver, filter)
         }
+        // The user may have just come back from a Settings page — refresh
+        // the checklist so a fixed row turns green immediately.
+        buildPreflightRows()
     }
 
     override fun onPause() {
@@ -118,79 +280,219 @@ class MainActivity : AppCompatActivity() {
         try { unregisterReceiver(statusReceiver) } catch (_: Exception) { }
     }
 
-    private fun startTether() {
+    // ---- start / stop ------------------------------------------------------
+
+    private fun onStartPressed() {
         if (!hasPermissions()) {
             requestPermissions()
             return
         }
+        val failed = Preflight.check(this).filter { !it.ok }
+        if (failed.isNotEmpty()) {
+            Toast.makeText(
+                this,
+                "Fix ${failed.first().title} first — tap its row below",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        startTether()
+    }
+
+    private fun startTether() {
         val intent = Intent(this, TetherService::class.java)
             .setAction(TetherService.ACTION_START)
+            .putExtra(TetherService.EXTRA_MODE, currentMode)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
         } else {
             startService(intent)
         }
-        running = true
-        renderToggle()
     }
 
     private fun stopTether() {
         val intent = Intent(this, TetherService::class.java)
             .setAction(TetherService.ACTION_STOP)
         startService(intent)
-        running = false
-        renderToggle()
     }
 
-    private fun render(ssid: String, pass: String, address: String, clients: Int, bytes: Long, log: String) {
-        statusText.text = if (running) {
-            "SHARING — network: $ssid"
-        } else {
-            "Stopped"
+    // ---- rendering ---------------------------------------------------------
+
+    private fun idleStatus(): StatusData = StatusData(
+        state = TetherService.STATE_IDLE,
+        reason = "",
+        ssid = "",
+        pass = "",
+        goIp = "",
+        proxyAddress = "",
+        selfTest = "pending",
+        selfTestDetail = "",
+        clients = 0,
+        bytes = 0L,
+        deviceNames = emptyList(),
+        deviceDetails = emptyList(),
+        deviceBytes = longArrayOf(),
+        mode = prefs.shareMode,
+        log = "",
+    )
+
+    private fun render(status: StatusData) {
+        serviceActive = status.state != TetherService.STATE_IDLE
+
+        val dotColor = when (status.state) {
+            TetherService.STATE_SHARING -> R.color.ok_green
+            TetherService.STATE_STARTING,
+            TetherService.STATE_NOT_READY -> R.color.warn_amber
+            TetherService.STATE_FAILED -> R.color.fail_red
+            else -> R.color.idle_grey
         }
-        proxyAddressText.text = if (running) {
-            "On your PC, set the proxy to:\n$address\nWi-Fi password: $pass"
-        } else {
-            "Press Start, then the address to type on your PC appears here."
+        statusDot.imageTintList = ColorStateList.valueOf(
+            ContextCompat.getColor(this, dotColor)
+        )
+        statusText.text = when (status.state) {
+            TetherService.STATE_SHARING -> "SHARING"
+            TetherService.STATE_STARTING -> "Starting…"
+            TetherService.STATE_NOT_READY -> "Not ready"
+            TetherService.STATE_FAILED -> "Failed"
+            else -> "Stopped"
         }
-        clientsText.text = "Devices connected: $clients"
-        dataText.text = "Data shared this session: ${formatBytes(bytes)}"
-        logText.text = log
-        renderToggle()
+        reasonText.text = when {
+            status.state == TetherService.STATE_IDLE ->
+                "Tap START SHARING to begin."
+            status.state == TetherService.STATE_SHARING && currentMode == TetherPrefs.MODE_USB ->
+                "Proxy is live over USB — follow the steps below on the PC."
+            status.state == TetherService.STATE_SHARING ->
+                "Network: ${status.ssid} — the PC joins this Wi-Fi, then sets the proxy below."
+            status.reason.isNotEmpty() -> status.reason
+            else -> ""
+        }
+        if (status.state == TetherService.STATE_IDLE) {
+            selfTestText.visibility = View.GONE
+        } else {
+            selfTestText.visibility = View.VISIBLE
+            selfTestText.text = when (status.selfTest) {
+                "ok" -> "Proxy self-test: ${status.selfTestDetail}"
+                "failed" -> "Proxy self-test: FAILED — ${status.selfTestDetail}"
+                else -> "Proxy self-test: waiting…"
+            }
+        }
+        dataText.text = "Data shared this session: ${formatBytes(status.bytes)}"
+        toggleButton.text = if (serviceActive) "STOP SHARING" else "START SHARING"
+
+        // Mode can't change mid-session.
+        modeWifiButton.isEnabled = !serviceActive
+        modeUsbButton.isEnabled = !serviceActive
+        if (serviceActive) {
+            // Only touch the toggle when it disagrees — check() on the
+            // already-checked button would re-fire the listener.
+            val wantId = if (currentMode == TetherPrefs.MODE_USB) {
+                R.id.mode_usb_button
+            } else {
+                R.id.mode_wifi_button
+            }
+            if (modeToggle.checkedButtonId != wantId) modeToggle.check(wantId)
+        }
+
+        // Network card: Wi-Fi mode, once the service is running.
+        networkCard.visibility =
+            if (currentMode == TetherPrefs.MODE_WIFI && serviceActive) View.VISIBLE else View.GONE
+        ssidValue.text = status.ssid.ifEmpty { "—" }
+        passValue.text = status.pass.ifEmpty { "—" }
+        proxyValue.text = status.proxyAddress.ifEmpty { "—" }
+
+        // Setup cards follow the selected mode.
+        pcSetupCard.visibility =
+            if (currentMode == TetherPrefs.MODE_WIFI) View.VISIBLE else View.GONE
+        usbSetupCard.visibility =
+            if (currentMode == TetherPrefs.MODE_USB) View.VISIBLE else View.GONE
+        step1Text.text = "1. On the PC, join the Wi-Fi network " +
+            "“${status.ssid.ifEmpty { "…" }}” with password “${status.pass.ifEmpty { "…" }}”."
+        step2Text.text = "2. Windows: Settings → Network & internet → Proxy → " +
+            "Manual proxy setup ON. Address: ${status.goIp.ifEmpty { "…" }}, " +
+            "port ${prefs.proxyPort}."
+        usbStep3Text.text = "3. On the PC (adb installed), run: ${adbReverseCommand()}"
+        usbStep4Text.text = "4. Set the PC proxy to 127.0.0.1:${prefs.proxyPort}"
+
+        // Device list.
+        val items = status.deviceNames.indices.map { i ->
+            DeviceRow(
+                name = status.deviceNames[i],
+                detail = status.deviceDetails.getOrNull(i).orEmpty(),
+                bytes = status.deviceBytes.getOrNull(i) ?: 0L,
+            )
+        }
+        deviceAdapter.items = items
+        devicesEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
     }
 
-    private fun renderToggle() {
-        toggleButton.text = if (running) "STOP SHARING" else "START SHARING"
+    private fun adbReverseCommand(): String =
+        "adb reverse tcp:${prefs.proxyPort} tcp:${prefs.proxyPort}"
+
+    // ---- pre-flight checklist ----------------------------------------------
+
+    private fun buildPreflightRows() {
+        preflightRows.removeAllViews()
+        for (check in Preflight.check(this)) {
+            val row = layoutInflater.inflate(R.layout.item_check, preflightRows, false)
+                as MaterialCardView
+            val dot = row.findViewById<ImageView>(R.id.check_dot)
+            val title = row.findViewById<TextView>(R.id.check_title)
+            val hint = row.findViewById<TextView>(R.id.check_hint)
+            val state = row.findViewById<TextView>(R.id.check_state)
+            title.text = check.title
+            hint.text = check.hint
+            val color = if (check.ok) R.color.ok_green else R.color.warn_amber
+            dot.imageTintList = ColorStateList.valueOf(ContextCompat.getColor(this, color))
+            state.text = if (check.ok) "OK" else "FIX"
+            state.setTextColor(ContextCompat.getColor(this, color))
+            row.setOnClickListener {
+                if (check.settingsAction != null) {
+                    startActivity(Intent(check.settingsAction))
+                } else {
+                    requestPermissions()
+                }
+            }
+            preflightRows.addView(row)
+        }
     }
 
-    private fun formatBytes(bytes: Long): String = when {
-        bytes < 1_048_576 -> "${bytes / 1024} KB"
-        bytes < 1_073_741_824 -> "%.1f MB".format(bytes / 1_048_576.0)
-        else -> "%.2f GB".format(bytes / 1_073_741_824.0)
+    // ---- log bottom sheet ----------------------------------------------------
+
+    private fun showLogSheet() {
+        val dialog = BottomSheetDialog(this)
+        val view = layoutInflater.inflate(R.layout.bottom_sheet_log, null)
+        view.findViewById<TextView>(R.id.log_sheet_text).text =
+            lastLog.ifEmpty { "No events yet." }
+        view.findViewById<MaterialButton>(R.id.log_close_button).setOnClickListener {
+            dialog.dismiss()
+        }
+        dialog.setContentView(view)
+        dialog.show()
+    }
+
+    // ---- helpers -----------------------------------------------------------
+
+    private fun copyToClipboard(label: String, text: String) {
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Nothing to copy yet — start sharing first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, "$label copied", Toast.LENGTH_SHORT).show()
     }
 
     // ---- permissions -------------------------------------------------------
 
-    private fun requiredPermissions(): Array<String> {
-        val list = mutableListOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_WIFI_STATE,
-            Manifest.permission.CHANGE_WIFI_STATE,
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            list += Manifest.permission.NEARBY_WIFI_DEVICES
-            list += Manifest.permission.POST_NOTIFICATIONS
-        }
-        return list.toTypedArray()
-    }
-
     private fun hasPermissions(): Boolean =
-        requiredPermissions().all {
+        Preflight.requiredPermissions().all {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
 
     private fun requestPermissions() {
-        ActivityCompat.requestPermissions(this, requiredPermissions(), PERMISSION_REQUEST)
+        ActivityCompat.requestPermissions(
+            this, Preflight.requiredPermissions(), PERMISSION_REQUEST
+        )
     }
 
     override fun onRequestPermissionsResult(
@@ -199,9 +501,10 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST) {
             if (hasPermissions()) {
-                startTether()
+                buildPreflightRows()
+                onStartPressed()
             } else {
-                AlertDialog.Builder(this)
+                MaterialAlertDialogBuilder(this)
                     .setTitle("Permissions needed")
                     .setMessage(
                         "Tether needs location + nearby-devices permission to create " +
@@ -216,5 +519,36 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val PERMISSION_REQUEST = 1001
+    }
+
+    // ---- device list adapter -----------------------------------------------
+
+    private class DeviceAdapter : RecyclerView.Adapter<DeviceAdapter.ViewHolder>() {
+        var items: List<DeviceRow> = emptyList()
+            set(value) {
+                field = value
+                notifyDataSetChanged()
+            }
+
+        class ViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+            val name: TextView = view.findViewById(R.id.device_name)
+            val detail: TextView = view.findViewById(R.id.device_detail)
+            val bytes: TextView = view.findViewById(R.id.device_bytes)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
+            val view = LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_device, parent, false)
+            return ViewHolder(view)
+        }
+
+        override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+            val row = items[position]
+            holder.name.text = row.name
+            holder.detail.text = row.detail
+            holder.bytes.text = formatBytes(row.bytes)
+        }
+
+        override fun getItemCount(): Int = items.size
     }
 }

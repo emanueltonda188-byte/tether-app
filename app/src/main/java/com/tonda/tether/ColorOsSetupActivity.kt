@@ -4,11 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.checkbox.MaterialCheckBox
 
 /**
  * First-launch checklist for ColorOS (Oppo) phones.
@@ -34,10 +34,10 @@ class ColorOsSetupActivity : AppCompatActivity() {
         setContentView(R.layout.activity_coloros_setup)
         prefs = TetherPrefs(this)
 
-        val step1 = findViewById<CheckBox>(R.id.step1_check)
-        val step2 = findViewById<CheckBox>(R.id.step2_check)
-        val step3 = findViewById<CheckBox>(R.id.step3_check)
-        val doneButton = findViewById<Button>(R.id.done_button)
+        val step1 = findViewById<MaterialCheckBox>(R.id.step1_check)
+        val step2 = findViewById<MaterialCheckBox>(R.id.step2_check)
+        val step3 = findViewById<MaterialCheckBox>(R.id.step3_check)
+        val doneButton = findViewById<MaterialButton>(R.id.done_button)
         val hint = findViewById<TextView>(R.id.hint_text)
 
         fun updateDone() {
@@ -52,7 +52,7 @@ class ColorOsSetupActivity : AppCompatActivity() {
             it.setOnCheckedChangeListener { _, _ -> updateDone() }
         }
 
-        findViewById<Button>(R.id.step1_open).setOnClickListener {
+        findViewById<MaterialButton>(R.id.step1_open).setOnClickListener {
             // App info page: from there, Battery usage → Allow background
             // activity / Unrestricted. ColorOS path varies; the text on the
             // screen explains the taps.
@@ -63,7 +63,7 @@ class ColorOsSetupActivity : AppCompatActivity() {
             )
             Toast.makeText(this, "Tap Battery usage, then choose Unrestricted", Toast.LENGTH_LONG).show()
         }
-        findViewById<Button>(R.id.step2_open).setOnClickListener {
+        findViewById<MaterialButton>(R.id.step2_open).setOnClickListener {
             startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                     data = Uri.fromParts("package", packageName, null)
@@ -71,7 +71,7 @@ class ColorOsSetupActivity : AppCompatActivity() {
             )
             Toast.makeText(this, "Look for Auto-launch / Auto start and switch it ON", Toast.LENGTH_LONG).show()
         }
-        findViewById<Button>(R.id.step3_open).setOnClickListener {
+        findViewById<MaterialButton>(R.id.step3_open).setOnClickListener {
             Toast.makeText(
                 this,
                 "Open the Recents screen (square button), find Tether, pull its card down and tap the lock icon",
