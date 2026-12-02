@@ -121,6 +121,40 @@ Report back the same five things as the Wi-Fi test, plus whether
   device list can't see the PC (ARP table unreadable on this build).
   Annoying, not fatal — report it.
 
+## 4. Test the updater
+
+This build (0.2.1) is the first one with in-app updates — so the
+check itself can be tested now, even though there is no newer version
+to download yet.
+
+1. Install 0.2.1 (this build — from the Actions artifact, the last
+   time you need a link).
+2. Open Tether. Look at the **Settings** card at the bottom: it
+   should say **"Version 0.2.1"**.
+3. Tap **"Check for updates"**. It must say **"You're on the latest
+   version (0.2.1)"** — because version.json in the repo says
+   versionCode 3, and 0.2.1 is versionCode 3. No update card should
+   appear.
+4. The automatic check runs once every time the app opens. With
+   nothing newer available, it shows nothing — that is correct, not
+   a failure.
+
+The real end-to-end test (a newer version appearing, the card
+showing, Download & install working) happens on the **next** release:
+when 0.2.2 ships, 0.2.1 should offer the update by itself on open.
+
+What to report if the check fails:
+
+- **"Couldn't check — No internet connection"** — the phone had no
+  data at that moment. Turn mobile data on and tap again.
+- **"Couldn't check — Check timed out"** — the server was too slow
+  or data was off. Try again on a better signal.
+- **"Couldn't check — Update file is broken"** — version.json in
+  the repo is wrong (a bad push). Say so exactly; the fix is in the
+  repo, not the app.
+- If the button does nothing at all (no message, no card), say so —
+  that is a different bug.
+
 ## Known limits (still true in v2)
 
 - The PC still has to set the proxy once — exactly like NetShare.

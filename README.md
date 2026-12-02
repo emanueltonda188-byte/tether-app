@@ -116,6 +116,31 @@ Studio well, so the APK is built in the cloud by GitHub Actions:
 Skip these and ColorOS will kill the app mid-session. That is not a bug
 in the app — it is the phone doing its job unless you tell it not to.
 
+## Updating (from inside the app, since 0.2.1)
+
+No more APK links after this install. On every open, Tether quietly
+checks a small file in the repo (`version.json`) for a newer version:
+
+- Nothing newer → nothing shows. Tap **"Check for updates"** in the
+  Settings card any time to check by hand — it always reports the
+  result ("You're on the latest version (0.2.1)" / "Update available:
+  0.2.2 — …" / "Couldn't check — …, try again").
+- Newer version → an **Update available** card appears with the
+  version and what's new. Tap **"Download & install"**: the APK
+  downloads (progress bar shows), then Android's installer opens.
+- The first time, Android requires you to allow installs from Tether
+  once (Settings → Install unknown apps → Tether). The app opens that
+  exact page and explains why. After that, updates install from
+  inside the app.
+- Android still shows its own install confirmation every time — that
+  is the system, not a bug.
+
+Releases work like this: the newest APK is always at
+`releases/tether-latest.apk` in the repo (overwritten on each
+release), and `version.json` in the repo root says which version it
+is. If the check ever says "Update file is broken", version.json is
+wrong — the fix is in the repo, not the app.
+
 ## Set up the PC (Windows 11, once only)
 
 The app shows these steps on its main screen, with the real values
@@ -159,7 +184,10 @@ listed? pages load? watchdog log?).
 ```
 app/src/main/java/com/tonda/tether/
   MainActivity.kt        Material 3 UI: status card, pre-flight, PC/USB
-                         setup cards, device list, settings, log sheet
+                         setup cards, device list, settings, log sheet,
+                         in-app update card + "Check for updates"
+  AppUpdater.kt          In-app updates: version.json check, APK download
+                         with progress, FileProvider install handoff
   Preflight.kt           Wi-Fi / Location / mobile data / permission checks
   TetherService.kt       Foreground service + state machine + self-test +
                          watchdog + device list (ARP merge)
@@ -170,6 +198,10 @@ app/src/main/java/com/tonda/tether/
   ColorOsSetupActivity.kt  First-launch ColorOS checklist (Material 3)
   BootReceiver.kt        Optional auto-start on boot (uses saved mode)
   TetherPrefs.kt         Settings storage (port, mode, auto-start)
+  version.json           Newest version info for the in-app updater
+                         (versionCode, versionName, apkUrl, notes)
+  app/src/main/res/xml/file_paths.xml
+                         FileProvider paths for the downloaded update APK
 .github/workflows/build-apk.yml   Builds the debug APK in the cloud
 TESTING.md                 The exact test on the Oppo
 ```
