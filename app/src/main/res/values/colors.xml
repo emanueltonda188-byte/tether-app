@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark theme palette: near-black background, teal primary (the
+         "sharing is live" green), amber for warnings. -->
+    <color name="primary">#00C896</color>
+    <color name="on_primary">#00382A</color>
+    <color name="primary_container">#00513D</color>
+    <color name="secondary">#FFB300</color>
+    <color name="background">#121212</color>
+    <color name="surface">#1E1E1E</color>
+    <color name="surface_variant">#2A2A2A</color>
+    <color name="error">#FF6B6B</color>
+
+    <!-- Status dot colours, applied as a tint in code. -->
+    <color name="ok_green">#00C896</color>
+    <color name="warn_amber">#FFB300</color>
+    <color name="fail_red">#FF6B6B</color>
+    <color name="idle_grey">#9E9E9E</color>
+</resources>
